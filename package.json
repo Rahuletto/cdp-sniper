@@ -1,0 +1,23 @@
+{
+  "name": "cdp-scavenge",
+  "version": "0.1.0",
+  "description": "Raw Chrome DevTools Protocol forensic capture CLI",
+  "type": "module",
+  "bin": {
+    "cdp-scavenge": "./src/cli.ts"
+  },
+  "scripts": {
+    "test": "bun test",
+    "typecheck": "tsc --noEmit",
+    "check": "bun test && tsc --noEmit"
+  },
+  "dependencies": {
+    "chrome-remote-interface": "^0.33.3",
+    "zod": "^4.4.3"
+  },
+  "devDependencies": {
+    "@types/bun": "latest",
+    "@types/chrome-remote-interface": "^0.31.14",
+    "typescript": "^5.9.3"
+  }
+}
