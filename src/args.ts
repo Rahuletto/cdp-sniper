@@ -9,9 +9,10 @@ Options:
   --app=<name>              Launch app (Helium, Chrome, Chromium, Brave, Edge)
   --app-path=<path>         Launch explicit Chromium-compatible executable
   --cdp=<endpoint>          Attach to CDP HTTP/WS endpoint or port
+  --launch                  Force new browser instead of auto-attach
   --out=<directory>         Artifact parent directory (default: ./artifacts)
   --duration=<seconds>      Capture window (default: 30)
-  --interactive             Capture until Enter or signal
+  --interactive             Capture until SIGINT or SIGTERM
   --user-data-dir=<path>    Persistent Chromium profile directory
   --headless                Launch headless
   --no-trace                Disable Chrome tracing
@@ -25,7 +26,7 @@ export class HelpRequested extends Error {
 }
 
 const valueFlags = new Set(['app', 'app-path', 'cdp', 'out', 'duration', 'user-data-dir'])
-const booleanFlags = new Set(['interactive', 'headless', 'no-trace'])
+const booleanFlags = new Set(['interactive', 'headless', 'no-trace', 'launch'])
 
 export function helpText(): string {
   return HELP
@@ -90,5 +91,6 @@ export function parseArgs(argv: string[]): CliOptions {
       : {}),
     headless: flags.has('headless'),
     trace: !flags.has('no-trace'),
+    launch: flags.has('launch'),
   }
 }

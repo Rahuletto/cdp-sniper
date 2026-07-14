@@ -28,7 +28,12 @@ export interface BrowserConnection {
 
 const APP_CANDIDATES: Record<string, Partial<Record<NodeJS.Platform | 'default', string[]>>> = {
   helium: {
-    darwin: ['/Applications/Helium.app/Contents/MacOS/Helium', '~/Applications/Helium.app/Contents/MacOS/Helium'],
+    darwin: [
+      '/Applications/Helium.app/Contents/MacOS/Helium',
+      '/Applications/Helium.app/Contents/MacOS/helium',
+      '~/Applications/Helium.app/Contents/MacOS/Helium',
+      '~/Applications/Helium.app/Contents/MacOS/helium',
+    ],
     linux: ['/usr/bin/helium', '/usr/local/bin/helium'],
     win32: ['%LOCALAPPDATA%\\Helium\\Application\\helium.exe'],
     default: ['helium'],
@@ -66,7 +71,8 @@ function expandEnvironment(path: string): string {
 }
 
 export function browserCandidates(app = 'Helium', platform = process.platform): string[] {
-  const table = APP_CANDIDATES[app.toLowerCase()]
+  const normalizedApp = app.toLowerCase().replace(/\.app$/, '')
+  const table = APP_CANDIDATES[normalizedApp]
   if (!table) throw new Error(`Unsupported app: ${app}. Use --app-path for custom Chromium builds.`)
   return [...(table[platform] ?? []), ...(table.default ?? [])].map(expandEnvironment)
 }
@@ -148,6 +154,68 @@ async function browserWebSocket(address: CdpAddress): Promise<string> {
   return version.webSocketDebuggerUrl
 }
 
+function defaultProfileCandidates(app = 'Helium'): string[] {
+  const home = process.env.HOME ?? ''
+  const normalized = app.toLowerCase().replace(/\.app$/, '')
+  const local = process.env.LOCALAPPDATA ?? ''
+  const profiles: Record<string, Partial<Record<NodeJS.Platform, string[]>>> = {
+    helium: {
+      darwin: [join(home, 'Library/Application Support/net.imput.helium'), join(home, 'Library/Application Support/Helium')],
+      linux: [join(home, '.config/net.imput.helium'), join(home, '.config/helium')],
+      win32: [join(local, 'net.imput.helium/User Data'), join(local, 'Helium/User Data')],
+    },
+    chrome: {
+      darwin: [join(home, 'Library/Application Support/Google/Chrome')],
+      linux: [join(home, '.config/google-chrome')],
+      win32: [join(local, 'Google/Chrome/User Data')],
+    },
+    chromium: {
+      darwin: [join(home, 'Library/Application Support/Chromium')],
+      linux: [join(home, '.config/chromium')],
+      win32: [join(local, 'Chromium/User Data')],
+    },
+    brave: {
+      darwin: [join(home, 'Library/Application Support/BraveSoftware/Brave-Browser')],
+      linux: [join(home, '.config/BraveSoftware/Brave-Browser')],
+      win32: [join(local, 'BraveSoftware/Brave-Browser/User Data')],
+    },
+    edge: {
+      darwin: [join(home, 'Library/Application Support/Microsoft Edge')],
+      linux: [join(home, '.config/microsoft-edge')],
+      win32: [join(local, 'Microsoft/Edge/User Data')],
+    },
+  }
+  return profiles[normalized]?.[process.platform] ?? []
+}
+
+async function existingDefaultProfile(app: string): Promise<string | undefined> {
+  for (const profile of defaultProfileCandidates(app)) {
+    try { await access(profile); return profile } catch {}
+  }
+  return undefined
+}
+
+async function discoverExistingBrowser(options: CliOptions): Promise<string | undefined> {
+  const profiles = options.userDataDir
+    ? [options.userDataDir]
+    : defaultProfileCandidates(options.app ?? 'Helium')
+  for (const profile of profiles) {
+    try {
+      const active = parseDevToolsActivePort(await readFile(join(profile, 'DevToolsActivePort'), 'utf8'))
+      return `ws://127.0.0.1:${active.port}${active.path}`
+    } catch {}
+  }
+  for (const port of [9222, 9223]) {
+    try {
+      return await Promise.race([
+        browserWebSocket({ host: '127.0.0.1', port }),
+        new Promise<never>((_, reject) => setTimeout(() => reject(new Error('timeout')), 500)),
+      ])
+    } catch {}
+  }
+  return undefined
+}
+
 export async function connectBrowser(options: CliOptions, store: ArtifactStore): Promise<BrowserConnection> {
   if (options.cdp) {
     const endpoint = await browserWebSocket(normalizeCdpEndpoint(options.cdp))
@@ -160,18 +228,28 @@ export async function connectBrowser(options: CliOptions, store: ArtifactStore):
     }
   }
 
+  if (!options.launch && !options.appPath) {
+    const endpoint = await discoverExistingBrowser(options)
+    if (endpoint) {
+      const client = await CDP({ target: endpoint })
+      return { client, endpoint, launched: false, close: () => client.close() }
+    }
+  }
+
   const executable = await resolveBrowserExecutable(options.app, options.appPath)
-  const temporaryProfile = options.userDataDir === undefined
-  const profile = options.userDataDir ?? await mkdtemp(join(tmpdir(), 'cdp-scavenge-profile-'))
+  const appName = (options.app ?? 'Helium').toLowerCase().replace(/\.app$/, '')
+  const detectedProfile = options.userDataDir ?? await existingDefaultProfile(appName)
+  const temporaryProfile = detectedProfile === undefined
+  const profile = detectedProfile ?? await mkdtemp(join(tmpdir(), 'cdp-scavenge-profile-'))
   const args = [
     '--remote-debugging-port=0',
     '--remote-debugging-address=127.0.0.1',
-    `--user-data-dir=${profile}`,
     '--no-first-run',
     '--no-default-browser-check',
     '--disable-background-networking',
     'about:blank',
   ]
+  if (options.userDataDir || temporaryProfile) args.splice(2, 0, `--user-data-dir=${profile}`)
   if (options.headless) args.unshift('--headless=new')
   await store.writeJson('browser/launch.json', { executable, args, profile, temporaryProfile })
   const child = spawn(executable, args, { stdio: ['ignore', 'pipe', 'pipe'] })
