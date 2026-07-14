@@ -17,6 +17,9 @@ build/
 coverage/
 *.tsbuildinfo
 
+# Local design and implementation notes
+docs/
+
 # Runtime scratch files
 .tmp/
 tmp/
