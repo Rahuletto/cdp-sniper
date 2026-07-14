@@ -9,6 +9,7 @@ export interface CliOptions {
   userDataDir?: string
   headless: boolean
   trace: boolean
+  launch: boolean
 }
 
 export interface CaptureWarning {
