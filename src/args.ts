@@ -6,7 +6,7 @@ const HELP = `Usage: cdp-scavenge <url> [options]
 Raw CDP capture for Chromium-family browsers.
 
 Options:
-  --app=<name>              Launch app (Helium, Chrome, Chromium, Brave, Edge)
+  --app=<name>              Launch app (default: Chrome; also Chromium, Brave, Edge, Helium)
   --app-path=<path>         Launch explicit Chromium-compatible executable
   --cdp=<endpoint>          Attach to CDP HTTP/WS endpoint or port
   --launch                  Force new browser instead of auto-attach
@@ -64,6 +64,7 @@ export function parseArgs(argv: string[]): CliOptions {
   const cdp = flags.get('cdp') as string | undefined
   if (cdp && (app || appPath)) throw new Error('Choose either --cdp or browser launch options')
   if (app && appPath) throw new Error('Choose either --app or --app-path')
+  const selectedApp = app ?? (!cdp && !appPath ? 'Chrome' : undefined)
 
   let url: string
   try {
@@ -80,7 +81,7 @@ export function parseArgs(argv: string[]): CliOptions {
 
   return {
     url,
-    ...(app ? { app } : {}),
+    ...(selectedApp ? { app: selectedApp } : {}),
     ...(appPath ? { appPath: resolve(appPath) } : {}),
     ...(cdp ? { cdp } : {}),
     out: (flags.get('out') as string | undefined) ?? './artifacts',

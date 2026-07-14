@@ -1,7 +1,7 @@
 import CDP from 'chrome-remote-interface'
 import { access, mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { delimiter, join } from 'node:path'
+import { delimiter, join, posix, win32 } from 'node:path'
 import { spawn, type ChildProcess } from 'node:child_process'
 import type { ArtifactStore } from './artifact-store'
 import type { CliOptions } from './types'
@@ -39,42 +39,114 @@ const APP_CANDIDATES: Record<string, Partial<Record<NodeJS.Platform | 'default',
     default: ['helium'],
   },
   chrome: {
-    darwin: ['/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'],
-    linux: ['/usr/bin/google-chrome', '/usr/bin/google-chrome-stable'],
-    win32: ['%PROGRAMFILES%\\Google\\Chrome\\Application\\chrome.exe'],
+    darwin: [
+      '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+      '~/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+    ],
+    linux: [
+      '/usr/bin/google-chrome',
+      '/usr/bin/google-chrome-stable',
+      '/opt/google/chrome/google-chrome',
+    ],
+    win32: [
+      '%PROGRAMFILES%\\Google\\Chrome\\Application\\chrome.exe',
+      '%PROGRAMFILES(X86)%\\Google\\Chrome\\Application\\chrome.exe',
+      '%LOCALAPPDATA%\\Google\\Chrome\\Application\\chrome.exe',
+    ],
     default: ['google-chrome', 'chrome'],
   },
   chromium: {
-    darwin: ['/Applications/Chromium.app/Contents/MacOS/Chromium'],
-    linux: ['/usr/bin/chromium', '/usr/bin/chromium-browser'],
-    win32: ['%LOCALAPPDATA%\\Chromium\\Application\\chrome.exe'],
+    darwin: [
+      '/Applications/Chromium.app/Contents/MacOS/Chromium',
+      '~/Applications/Chromium.app/Contents/MacOS/Chromium',
+    ],
+    linux: ['/usr/bin/chromium', '/usr/bin/chromium-browser', '/snap/bin/chromium'],
+    win32: [
+      '%PROGRAMFILES%\\Chromium\\Application\\chrome.exe',
+      '%PROGRAMFILES(X86)%\\Chromium\\Application\\chrome.exe',
+      '%LOCALAPPDATA%\\Chromium\\Application\\chrome.exe',
+    ],
     default: ['chromium'],
   },
   brave: {
-    darwin: ['/Applications/Brave Browser.app/Contents/MacOS/Brave Browser'],
-    linux: ['/usr/bin/brave-browser', '/usr/bin/brave'],
-    win32: ['%PROGRAMFILES%\\BraveSoftware\\Brave-Browser\\Application\\brave.exe'],
+    darwin: [
+      '/Applications/Brave Browser.app/Contents/MacOS/Brave Browser',
+      '~/Applications/Brave Browser.app/Contents/MacOS/Brave Browser',
+    ],
+    linux: ['/usr/bin/brave-browser', '/usr/bin/brave', '/opt/brave.com/brave/brave-browser'],
+    win32: [
+      '%PROGRAMFILES%\\BraveSoftware\\Brave-Browser\\Application\\brave.exe',
+      '%PROGRAMFILES(X86)%\\BraveSoftware\\Brave-Browser\\Application\\brave.exe',
+      '%LOCALAPPDATA%\\BraveSoftware\\Brave-Browser\\Application\\brave.exe',
+    ],
     default: ['brave-browser', 'brave'],
   },
   edge: {
-    darwin: ['/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge'],
-    linux: ['/usr/bin/microsoft-edge', '/usr/bin/microsoft-edge-stable'],
-    win32: ['%PROGRAMFILES(X86)%\\Microsoft\\Edge\\Application\\msedge.exe'],
+    darwin: [
+      '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
+      '~/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
+    ],
+    linux: [
+      '/usr/bin/microsoft-edge',
+      '/usr/bin/microsoft-edge-stable',
+      '/opt/microsoft/msedge/msedge',
+    ],
+    win32: [
+      '%PROGRAMFILES%\\Microsoft\\Edge\\Application\\msedge.exe',
+      '%PROGRAMFILES(X86)%\\Microsoft\\Edge\\Application\\msedge.exe',
+      '%LOCALAPPDATA%\\Microsoft\\Edge\\Application\\msedge.exe',
+    ],
     default: ['microsoft-edge', 'msedge'],
   },
 }
 
-function expandEnvironment(path: string): string {
-  return path
-    .replace(/^~/, process.env.HOME ?? '~')
-    .replace(/%([^%]+)%/g, (_, name: string) => process.env[name] ?? `%${name}%`)
+function environmentValue(env: NodeJS.ProcessEnv, name: string): string | undefined {
+  const matchingKey = Object.keys(env).find((key) => key.toLowerCase() === name.toLowerCase())
+  return matchingKey ? env[matchingKey] : undefined
 }
 
-export function browserCandidates(app = 'Helium', platform = process.platform): string[] {
+function platformHome(platform: NodeJS.Platform, env: NodeJS.ProcessEnv): string | undefined {
+  if (platform !== 'win32') return environmentValue(env, 'HOME')
+  const profile = environmentValue(env, 'USERPROFILE')
+  if (profile) return profile
+  const drive = environmentValue(env, 'HOMEDRIVE')
+  const path = environmentValue(env, 'HOMEPATH')
+  return drive && path ? `${drive}${path}` : undefined
+}
+
+function expandEnvironment(
+  candidate: string,
+  platform: NodeJS.Platform,
+  env: NodeJS.ProcessEnv,
+): string | undefined {
+  let expanded = candidate
+  if (expanded.startsWith('~')) {
+    const home = platformHome(platform, env)
+    if (!home) return undefined
+    expanded = `${home}${expanded.slice(1)}`
+  }
+  let unresolved = false
+  expanded = expanded.replace(/%([^%]+)%/g, (_, name: string) => {
+    const value = environmentValue(env, name)
+    if (!value) unresolved = true
+    return value ?? ''
+  })
+  return unresolved ? undefined : expanded
+}
+
+export function browserCandidates(
+  app = 'Chrome',
+  platform = process.platform,
+  env: NodeJS.ProcessEnv = process.env,
+): string[] {
   const normalizedApp = app.toLowerCase().replace(/\.app$/, '')
   const table = APP_CANDIDATES[normalizedApp]
   if (!table) throw new Error(`Unsupported app: ${app}. Use --app-path for custom Chromium builds.`)
-  return [...(table[platform] ?? []), ...(table.default ?? [])].map(expandEnvironment)
+  return [...new Set(
+    [...(table[platform] ?? []), ...(table.default ?? [])]
+      .map((candidate) => expandEnvironment(candidate, platform, env))
+      .filter((candidate): candidate is string => candidate !== undefined),
+  )]
 }
 
 async function executableExists(candidate: string): Promise<boolean> {
@@ -100,7 +172,7 @@ export async function resolveBrowserExecutable(app?: string, explicitPath?: stri
     if (!await executableExists(explicitPath)) throw new Error(`Browser executable not found: ${explicitPath}`)
     return explicitPath
   }
-  const requested = app ?? 'Helium'
+  const requested = app ?? 'Chrome'
   for (const candidate of browserCandidates(requested)) {
     if (await executableExists(candidate)) return candidate
   }
@@ -154,38 +226,50 @@ async function browserWebSocket(address: CdpAddress): Promise<string> {
   return version.webSocketDebuggerUrl
 }
 
-function defaultProfileCandidates(app = 'Helium'): string[] {
-  const home = process.env.HOME ?? ''
+export function defaultProfileCandidates(
+  app = 'Chrome',
+  platform = process.platform,
+  env: NodeJS.ProcessEnv = process.env,
+): string[] {
+  const home = platformHome(platform, env)
   const normalized = app.toLowerCase().replace(/\.app$/, '')
-  const local = process.env.LOCALAPPDATA ?? ''
-  const profiles: Record<string, Partial<Record<NodeJS.Platform, string[]>>> = {
+  const local = environmentValue(env, 'LOCALAPPDATA')
+  const path = platform === 'win32' ? win32 : posix
+  const roots = {
+    home,
+    local,
+  }
+  const profiles: Record<string, Partial<Record<NodeJS.Platform, Array<[keyof typeof roots, ...string[]]>>>> = {
     helium: {
-      darwin: [join(home, 'Library/Application Support/net.imput.helium'), join(home, 'Library/Application Support/Helium')],
-      linux: [join(home, '.config/net.imput.helium'), join(home, '.config/helium')],
-      win32: [join(local, 'net.imput.helium/User Data'), join(local, 'Helium/User Data')],
+      darwin: [['home', 'Library', 'Application Support', 'net.imput.helium'], ['home', 'Library', 'Application Support', 'Helium']],
+      linux: [['home', '.config', 'net.imput.helium'], ['home', '.config', 'helium']],
+      win32: [['local', 'net.imput.helium', 'User Data'], ['local', 'Helium', 'User Data']],
     },
     chrome: {
-      darwin: [join(home, 'Library/Application Support/Google/Chrome')],
-      linux: [join(home, '.config/google-chrome')],
-      win32: [join(local, 'Google/Chrome/User Data')],
+      darwin: [['home', 'Library', 'Application Support', 'Google', 'Chrome']],
+      linux: [['home', '.config', 'google-chrome']],
+      win32: [['local', 'Google', 'Chrome', 'User Data']],
     },
     chromium: {
-      darwin: [join(home, 'Library/Application Support/Chromium')],
-      linux: [join(home, '.config/chromium')],
-      win32: [join(local, 'Chromium/User Data')],
+      darwin: [['home', 'Library', 'Application Support', 'Chromium']],
+      linux: [['home', '.config', 'chromium']],
+      win32: [['local', 'Chromium', 'User Data']],
     },
     brave: {
-      darwin: [join(home, 'Library/Application Support/BraveSoftware/Brave-Browser')],
-      linux: [join(home, '.config/BraveSoftware/Brave-Browser')],
-      win32: [join(local, 'BraveSoftware/Brave-Browser/User Data')],
+      darwin: [['home', 'Library', 'Application Support', 'BraveSoftware', 'Brave-Browser']],
+      linux: [['home', '.config', 'BraveSoftware', 'Brave-Browser']],
+      win32: [['local', 'BraveSoftware', 'Brave-Browser', 'User Data']],
     },
     edge: {
-      darwin: [join(home, 'Library/Application Support/Microsoft Edge')],
-      linux: [join(home, '.config/microsoft-edge')],
-      win32: [join(local, 'Microsoft/Edge/User Data')],
+      darwin: [['home', 'Library', 'Application Support', 'Microsoft Edge']],
+      linux: [['home', '.config', 'microsoft-edge']],
+      win32: [['local', 'Microsoft', 'Edge', 'User Data']],
     },
   }
-  return profiles[normalized]?.[process.platform] ?? []
+  return (profiles[normalized]?.[platform] ?? []).flatMap(([rootName, ...segments]) => {
+    const root = roots[rootName]
+    return root ? [path.join(root, ...segments)] : []
+  })
 }
 
 async function existingDefaultProfile(app: string): Promise<string | undefined> {
@@ -198,7 +282,7 @@ async function existingDefaultProfile(app: string): Promise<string | undefined> 
 async function discoverExistingBrowser(options: CliOptions): Promise<string | undefined> {
   const profiles = options.userDataDir
     ? [options.userDataDir]
-    : defaultProfileCandidates(options.app ?? 'Helium')
+    : defaultProfileCandidates(options.app ?? 'Chrome')
   for (const profile of profiles) {
     try {
       const active = parseDevToolsActivePort(await readFile(join(profile, 'DevToolsActivePort'), 'utf8'))
@@ -237,7 +321,7 @@ export async function connectBrowser(options: CliOptions, store: ArtifactStore):
   }
 
   const executable = await resolveBrowserExecutable(options.app, options.appPath)
-  const appName = (options.app ?? 'Helium').toLowerCase().replace(/\.app$/, '')
+  const appName = (options.app ?? 'Chrome').toLowerCase().replace(/\.app$/, '')
   const detectedProfile = options.userDataDir ?? await existingDefaultProfile(appName)
   const temporaryProfile = detectedProfile === undefined
   const profile = detectedProfile ?? await mkdtemp(join(tmpdir(), 'cdp-scavenge-profile-'))

@@ -5,12 +5,22 @@ Raw Chrome DevTools Protocol capture CLI. No Playwright.
 ## Run
 
 ```bash
-cd "/Users/marban/Documents/Coding/SRMIST crap/cdp-scavenge"
 bun install
-bun run src/cli.ts 'https://app.haveloc.com' --app=Helium --interactive
+bun run src/cli.ts 'https://app.haveloc.com' --interactive
 ```
 
-`--app=Helium` first attaches to an existing CDP-enabled Helium. When no endpoint exists, it locates and launches Helium itself using Helium's real OS profile (`~/Library/Application Support/net.imput.helium` on macOS). Existing cookies, extensions, and login state remain available. Linux and Windows default profile paths are detected too.
+Chrome is the default app. Browser executable and profile discovery supports macOS, Linux, and Windows. System installs, per-user installs, and `PATH` commands are checked as appropriate for each OS.
+
+Select another supported Chromium-family browser explicitly:
+
+```bash
+bun run src/cli.ts 'https://app.haveloc.com' --app=Helium --interactive
+bun run src/cli.ts 'https://app.haveloc.com' --app=Chromium --interactive
+bun run src/cli.ts 'https://app.haveloc.com' --app=Brave --interactive
+bun run src/cli.ts 'https://app.haveloc.com' --app=Edge --interactive
+```
+
+Named app mode first attaches to an existing CDP-enabled browser. When no endpoint exists, it locates and launches the selected browser using its normal OS profile. Existing cookies, extensions, and login state remain available.
 
 To make an already-running normal Helium attachable, start it with CDP:
 
@@ -18,7 +28,7 @@ To make an already-running normal Helium attachable, start it with CDP:
 "/Applications/Helium.app/Contents/MacOS/Helium" --remote-debugging-port=9222
 ```
 
-Use `--app=Helium --launch` only when a separate browser process/profile wanted.
+Use `--launch` with an optional `--app=<name>` when a separate browser process/profile is wanted.
 
 Attach to already-running CDP-enabled Helium:
 
