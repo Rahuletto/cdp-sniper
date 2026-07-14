@@ -1,4 +1,37 @@
+# Dependencies
 node_modules/
+
+# Capture output and browser state
 artifacts/
+.cdp-scavenge/
+.profiles/
+browser-profile/
+DevToolsActivePort
+SingletonCookie
+SingletonLock
+SingletonSocket
+
+# Build, coverage, and TypeScript caches
+dist/
+build/
+coverage/
+*.tsbuildinfo
+
+# Runtime scratch files
+.tmp/
+tmp/
+temp/
 *.log
+*.pid
+*.pid.lock
+
+# Local configuration and secrets
+.env
+.env.*
+!.env.example
+
+# Editors and operating systems
+.idea/
+.vscode/
 .DS_Store
+Thumbs.db
