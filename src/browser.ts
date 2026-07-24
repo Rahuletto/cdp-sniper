@@ -3,6 +3,7 @@ import { access, mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { delimiter, join, posix, win32 } from 'node:path'
 import { spawn, type ChildProcess } from 'node:child_process'
+import { setTimeout as sleep } from 'node:timers/promises'
 import type { ArtifactStore } from './artifact-store'
 import type { CliOptions } from './types'
 
@@ -200,17 +201,23 @@ export function normalizeCdpEndpoint(value: string): CdpAddress {
   }
 }
 
-async function waitForActivePort(profile: string, child: ChildProcess, timeoutMs = 15_000): Promise<DevToolsEndpoint> {
+async function waitForActivePort(
+  profile: string,
+  child: ChildProcess,
+  signal: AbortSignal,
+  timeoutMs = 15_000,
+): Promise<DevToolsEndpoint> {
   const activePortFile = join(profile, 'DevToolsActivePort')
   const deadline = Date.now() + timeoutMs
   let lastError: unknown
   while (Date.now() < deadline) {
+    signal.throwIfAborted()
     if (child.exitCode !== null) throw new Error(`Browser exited before CDP became ready (${child.exitCode})`)
     try {
       return parseDevToolsActivePort(await readFile(activePortFile, 'utf8'))
     } catch (error) {
       lastError = error
-      await Bun.sleep(100)
+      await sleep(100, undefined, { signal })
     }
   }
   throw new Error(`Timed out waiting for ${activePortFile}: ${String(lastError)}`)
@@ -300,6 +307,20 @@ async function discoverExistingBrowser(options: CliOptions): Promise<string | un
   return undefined
 }
 
+async function waitForChildClose(close: Promise<void>, timeoutMs: number): Promise<boolean> {
+  return Promise.race([
+    close.then(() => true),
+    sleep(timeoutMs).then(() => false),
+  ])
+}
+
+async function terminateAndWait(child: ChildProcess, close: Promise<void>): Promise<void> {
+  if (child.exitCode === null && child.signalCode === null) child.kill('SIGTERM')
+  if (await waitForChildClose(close, 2_000)) return
+  child.kill('SIGKILL')
+  if (!await waitForChildClose(close, 2_000)) throw new Error('Browser did not close after SIGKILL')
+}
+
 export async function connectBrowser(options: CliOptions, store: ArtifactStore): Promise<BrowserConnection> {
   if (options.cdp) {
     const endpoint = await browserWebSocket(normalizeCdpEndpoint(options.cdp))
@@ -335,13 +356,73 @@ export async function connectBrowser(options: CliOptions, store: ArtifactStore):
   ]
   if (options.userDataDir || temporaryProfile) args.splice(2, 0, `--user-data-dir=${profile}`)
   if (options.headless) args.unshift('--headless=new')
-  await store.writeJson('browser/launch.json', { executable, args, profile, temporaryProfile })
-  const child = spawn(executable, args, { stdio: ['ignore', 'pipe', 'pipe'] })
-  child.stdout?.on('data', (data) => void store.appendJsonl('browser/stdout.jsonl', { at: new Date().toISOString(), text: String(data) }))
-  child.stderr?.on('data', (data) => void store.appendJsonl('browser/stderr.jsonl', { at: new Date().toISOString(), text: String(data) }))
-  const active = await waitForActivePort(profile, child)
-  const endpoint = `ws://127.0.0.1:${active.port}${active.path}`
-  const client = await CDP({ target: endpoint })
+  let child: ChildProcess
+  try {
+    await store.writeJson('browser/launch.json', { executable, args, profile, temporaryProfile })
+    child = spawn(executable, args, { stdio: ['ignore', 'pipe', 'pipe'] })
+  } catch (error) {
+    if (temporaryProfile) {
+      try { await rm(profile, { recursive: true, force: true }) }
+      catch (cleanupError) { throw new AggregateError([error, cleanupError], 'Browser setup failed and its temporary profile could not be removed') }
+    }
+    throw error
+  }
+  const outputWrites = new Set<Promise<void>>()
+  let outputFailure: unknown
+  const recordOutput = (path: string, data: unknown): void => {
+    const pending = store.appendJsonl(path, { at: new Date().toISOString(), text: String(data) })
+    outputWrites.add(pending)
+    void pending.then(
+      () => outputWrites.delete(pending),
+      (error) => { outputFailure ??= error; outputWrites.delete(pending) },
+    )
+  }
+  const stdout = (data: unknown): void => recordOutput('browser/stdout.jsonl', data)
+  const stderr = (data: unknown): void => recordOutput('browser/stderr.jsonl', data)
+  child.stdout?.on('data', stdout)
+  child.stderr?.on('data', stderr)
+  const childClose = new Promise<void>((resolve) => child.once('close', () => resolve()))
+  let rejectSpawn!: (error: unknown) => void
+  const spawnFailure = new Promise<never>((_, reject) => { rejectSpawn = reject })
+  const childError = (error: unknown): void => rejectSpawn(error)
+  child.on('error', childError)
+  const activePortAbort = new AbortController()
+  const drainOutput = async (): Promise<void> => {
+    while (outputWrites.size > 0) await Promise.allSettled([...outputWrites])
+    if (outputFailure) throw outputFailure
+  }
+  const cleanup = async (): Promise<void> => {
+    child.stdout?.off('data', stdout)
+    child.stderr?.off('data', stderr)
+    child.stdout?.resume()
+    child.stderr?.resume()
+    const failures: unknown[] = []
+    let childClosed = false
+    await terminateAndWait(child, childClose).then(
+      () => { childClosed = true },
+      (error) => failures.push(error),
+    )
+    if (childClosed) child.off('error', childError)
+    await drainOutput().catch((error) => failures.push(error))
+    await store.flush().catch((error) => failures.push(error))
+    if (temporaryProfile && childClosed) {
+      await rm(profile, { recursive: true, force: true }).catch((error) => failures.push(error))
+    }
+    if (failures.length > 0) throw new AggregateError(failures, 'Browser cleanup failed')
+  }
+  let active: DevToolsEndpoint
+  let endpoint: string
+  let client: CDP.Client
+  try {
+    active = await Promise.race([waitForActivePort(profile, child, activePortAbort.signal), spawnFailure])
+    endpoint = `ws://127.0.0.1:${active.port}${active.path}`
+    client = await Promise.race([CDP({ target: endpoint }), spawnFailure])
+  } catch (error) {
+    activePortAbort.abort()
+    try { await cleanup() }
+    catch (cleanupError) { throw new AggregateError([error, cleanupError], 'Browser launch failed and cleanup was incomplete') }
+    throw error
+  }
   let closed = false
   return {
     client,
@@ -353,13 +434,7 @@ export async function connectBrowser(options: CliOptions, store: ArtifactStore):
       closed = true
       await client.Browser.close().catch(() => undefined)
       await client.close().catch(() => undefined)
-      if (child.exitCode === null) {
-        await Promise.race([
-          new Promise<void>((resolve) => child.once('exit', () => resolve())),
-          Bun.sleep(2_000).then(() => { child.kill('SIGTERM') }),
-        ])
-      }
-      if (temporaryProfile) await rm(profile, { recursive: true, force: true })
+      await cleanup()
     },
   }
 }

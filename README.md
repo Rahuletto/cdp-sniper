@@ -1,204 +1,196 @@
-# CDP-Sniper
+# cdp-scavenge
 
-A command-line tool built in TypeScript and powered by Bun to capture forensic data directly through the Chrome DevTools Protocol (CDP).
+`cdp-scavenge` records a Chromium session into an evidence-linked context package for software and security agents. It is built to answer:
 
-`cdp-sniper` (CLI invocation: `cdp-scavenge`) establishes a direct, low-level connection to Chromium-family browsers. By bypassing high-level testing frameworks like Playwright or Puppeteer, it communicates directly with the browser engine to reliably capture network requests, response payloads, execution scripts, page states, and storage data.
+- What did the user and browser do, and in what order?
+- Which HTTP exchange, frame, worker, script, or bundle caused an observation?
+- Which response bytes and request payloads were actually captured?
+- Where should an agent look next without loading an entire trace or minified application?
+- Which captured HTTP request can be reproduced under explicit authorization?
 
----
+It is a recorder and context indexer, not a proxy, crawler, scanner, exploit framework, or deterministic whole-browser replay system.
 
-## Key Features
+## What it captures
 
-* **Direct CDP Connection**: Uses `chrome-remote-interface` to interface directly with the browser debugger, avoiding the performance overhead and detection issues of heavy automation frameworks.
-* **Cross-Platform Auto-Discovery**: Automatically locates browser binaries and profiles on macOS, Linux, and Windows for Google Chrome, Chromium, Brave, Microsoft Edge, and Helium.
-* **Automatic Target Tracking**: Automatically detects and attaches to newly opened targets, including tabs, subframes, web workers, and service workers.
-* **Content-Addressed Storage**: Deduplicates network response bodies and scripts by saving them under their SHA-256 content hashes.
-* **Comprehensive Artifact Capture**: Records raw CDP events, network payloads, WebSocket frames, cookies, local storage, DOM snapshots, HTML/MHTML, and screenshots.
-* **Chrome Tracing Integration**: Supports recording raw Chrome engine trace files for performance and execution timeline analysis.
+- Passive HTTP request/response metadata, headers, request bodies, redirect hops, failures, WebSockets, SSE, and content-addressed response bodies.
+- Explicit response body states: `complete`, `bodyless`, `partial`, `unavailable`, or `pending`. Missing data is never presented as an empty response.
+- Immutable recorder-owned `hopId` values, because CDP may reuse one `requestId` across redirect hops.
+- Scripts, stylesheets, inline source maps, initiator stacks, frames, workers, console output, exceptions, storage, and raw CDP journals.
+- Privacy-conscious semantic user actions and navigations. Input values and printable keystrokes are not retained.
+- Chrome trace events for narrow timing and execution analysis.
+- Compact endpoint, dependency, source-route, and code-signal indexes with provenance and bounded output.
+- An integrity manifest plus a capture-specific guide and normalized inventories for agents.
 
----
+Heavy terminal snapshots—screenshot, DOM snapshot, MHTML, accessibility tree, HTML, and layout—are opt-in because they are expensive and usually poor first-pass LLM context.
 
-## System Architecture
+## Quick start
 
-The following diagram illustrates how the `cdp-sniper` components interface with the browser's DevTools Protocol and orchestrate the capture workflow:
+The published CLI requires Node.js 20+ and a Chromium-family browser. It can run without installing the package globally:
 
-```mermaid
-graph TD
-    CLI[CLI Entrypoint: cli.ts / args.ts] -->|Parses options & triggers| Session[Session Coordinator: session.ts]
-    Session -->|Creates run directory| Store[Artifact Store: artifact-store.ts]
-    Session -->|Auto-Discovers / Launches| Browser[Browser Connection: browser.ts]
-    Session -->|Spawns & Tracks Targets| TargetMgr[Target Manager: target-session.ts]
-    
-    TargetMgr -->|Auto-Attaches & Configures| Targets[Targets: Pages, Iframes, Workers]
-    
-    Session -->|Coordinates execution of| Capturers[Forensic Capturers]
-    Capturers --> Network[Network Capture: network-capture.ts]
-    Capturers --> Source[Source Capture: source-capture.ts]
-    Capturers --> Trace[Trace Capture: trace-capture.ts]
-    Capturers --> Snapshot[Snapshot Module: snapshot.ts]
-    
-    Network -->|Streams events & bodies| Store
-    Source -->|Stores scripts & stylesheets| Store
-    Trace -->|Streams trace events| Store
-    Snapshot -->|Dumps DOM, HTML, Screenshot, Storage| Store
-    
-    Store -->|Generates SHA-256 integrity map| Manifest[manifest.json]
+```bash
+npx cdp-scavenge capture 'https://example.com' --interactive
 ```
 
----
-
-## Execution Flow & Lifecycle
-
-The sequence below outlines the progression of a forensic capture from initial CLI invocation to cleanup and manifest serialization:
-
-```mermaid
-sequenceDiagram
-    autonumber
-    actor User as User/CLI
-    participant Session as Session Coordinator
-    participant Browser as Browser Manager
-    participant Targets as Target Manager
-    participant Network as Network Capture
-    participant Sources as Source Capture
-    participant Snapshot as Snapshot Module
-    participant Store as Artifact Store
-
-    User->>Session: Run Capture (URL, Options)
-    activate Session
-    Session->>Store: Initialize capture directory
-    Session->>Browser: Connect (Auto-Discover Port / Launch Browser)
-    Browser-->>Session: Browser Connection Endpoint
-    Session->>Targets: Enable Target Auto-Attach
-    Targets->>Browser: Set Discover & Auto-Attach (CDP)
-    
-    Note over Session, Targets: Register real-time event capture streams
-    Session->>Network: Hook Network events (CDP Network.*)
-    Session->>Sources: Hook Script/Style events (CDP Debugger.*, CSS.*)
-    
-    Session->>Targets: Navigate to URL
-    activate Targets
-    Targets->>Browser: Create Page Target & Navigate
-    deactivate Targets
-
-    Note over Session, Store: Capture Window (Interactive Session / Timer Duration)<br/>Intercepts network requests, responses, WebSocket frames, console APIs, scripts, styles
-
-    Network->>Store: Stream Events (JSONL) & Save Bodies (Content-Addressable)
-    Sources->>Store: Save JS/CSS Sources (SHA-256 hashed)
-
-    User->>Session: Timeout OR SIGINT/SIGTERM
-    
-    Note over Session, Snapshot: Terminal Snapshot Phase
-    Session->>Snapshot: Capture DOM Snapshot, MHTML, HTML, Screenshot
-    Snapshot->>Store: Save snapshot artifacts
-    Session->>Snapshot: Capture Storage (Cookies, LocalStorage, Cache, IndexedDB inventory)
-    Snapshot->>Store: Save storage artifacts
-    
-    Session->>Network: Drain pending body downloads
-    Session->>Sources: Drain pending script downloads
-    
-    Session->>Store: Finalize (Compile manifest.json with SHA-256)
-    Session->>Browser: Close Browser Connection
-    deactivate Session
-    Session-->>User: Output summary of captured counts
-```
-
----
-
-## Getting Started
-
-### Prerequisites
-
-You must have [Bun](https://bun.sh) installed on your system.
-
-### Installation
-
-Clone the repository and install the dependencies:
+For source development, install [Bun](https://bun.sh), then run:
 
 ```bash
 bun install
+bun run src/cli.ts capture 'https://example.com' --interactive
 ```
 
----
+Use the browser normally, then press `Ctrl+C`. The command writes one directory below `./artifacts/`.
 
-## Usage
-
-Run a forensic capture by providing a target URL:
+Inspect and verify the result before giving it to an agent:
 
 ```bash
-bun run src/cli.ts 'https://example.com'
+npx --package=cdp-scavenge cdp-inspect artifacts/<capture> --verify
 ```
 
-### Options
+Give the complete directory to the agent and tell it to start with `agent/README.md`. Keep the directory intact so evidence links and manifest hashes remain valid.
 
-| Flag | Argument | Description | Default |
-| :--- | :--- | :--- | :--- |
-| `--app` | `Chrome \| Chromium \| Brave \| Edge \| Helium` | Selects a browser to discover and run. | `Chrome` |
-| `--app-path` | `<path>` | Launch an explicit Chromium-compatible executable. | *Auto-discovered* |
-| `--cdp` | `<endpoint>` | Attach to an existing CDP HTTP/WS endpoint (e.g. `http://127.0.0.1:9222`). | *None* |
-| `--launch` | *None* | Force launching a new browser instance instead of auto-attaching. | `false` |
-| `--out` | `<directory>` | Target directory for captured artifacts. | `./artifacts` |
-| `--duration` | `<seconds>` | Set maximum duration of the capture window. | `30` |
-| `--interactive` | *None* | Runs indefinitely until terminated via `SIGINT` (`Ctrl+C`) or `SIGTERM`. | `false` |
-| `--user-data-dir` | `<path>` | Directory path to a persistent Chromium profile (preserves cookies/sessions). | *Temporary Profile* |
-| `--headless` | *None* | Runs the browser process in headless mode. | `false` |
-| `--no-trace` | *None* | Disables the raw Chrome performance tracing capture. | `false` |
+Captures can contain authorization headers, cookies, API keys, personal data, source code, and complete API responses. Share them only with systems authorized to process that data.
 
----
+## Querying without loading the whole capture
 
-### Command Examples
+The main executable includes a read-only, bounded query interface. This is the preferred agent access path:
 
-#### 1. Interactive Capture using Helium
-Launches the Helium browser, opens the target URL, and captures all activity until manually stopped:
 ```bash
-bun run src/cli.ts 'https://example.com' --app=Helium --interactive
+npx cdp-scavenge query <capture> summary
+npx cdp-scavenge query <capture> requests --method=POST --limit=25
+npx cdp-scavenge query <capture> exchange '<hop-id>'
+npx cdp-scavenge query <capture> body '<hop-id>' --max-bytes=65536
+npx cdp-scavenge query <capture> body '<hop-id>' --request --max-bytes=65536
+npx cdp-scavenge query <capture> scripts --url-contains=app --limit=25
+npx cdp-scavenge query <capture> source '<script-id>' --offset=0 --max-bytes=65536
+npx cdp-scavenge query <capture> leads endpoints --limit=50
+npx cdp-scavenge query <capture> actions --limit=50
 ```
 
-#### 2. Headless Mode with Custom Profile
-Launches Brave headlessly, using a specific profile to capture traffic with existing authentication states:
-```bash
-bun run src/cli.ts 'https://example.com' --app=Brave --headless --user-data-dir="$HOME/.cdp-profiles/brave-session"
+List commands return `nextOffset` when more rows exist. Body and source commands return bounded byte slices with their own `nextOffset`; binary slices are base64. A call can return at most 500 records or 1 MiB. URL query values and sensitive header values are redacted unless `--include-sensitive` is explicitly supplied to `requests` or `exchange`. Body reads are explicit and may expose secrets.
+
+Installed aliases are also available as `cdp-query`, `cdp-replay`, and `cdp-inspect`. With `npx`, the unified `npx cdp-scavenge query ...` and `npx cdp-scavenge replay ...` forms are simpler; `npx --package=cdp-scavenge cdp-inspect ...` verifies capture integrity.
+
+## Capture options
+
+```text
+--app=<name>              Chrome (default), Chromium, Brave, Edge, or Helium
+--app-path=<path>         Explicit Chromium-compatible executable
+--cdp=<endpoint>          Existing CDP HTTP/WS endpoint or port
+--launch                  Force a new browser instead of auto-attaching
+--out=<directory>         Artifact parent directory (default: ./artifacts)
+--duration=<seconds>      Capture window (default: 30)
+--interactive             Capture until SIGINT or SIGTERM
+--user-data-dir=<path>    Persistent Chromium profile
+--headless                Launch headless
+--no-trace                Disable Chrome tracing
+--snapshots               Add heavy DOM/MHTML/screenshot/AX/layout artifacts
+--fetch-source-maps       Actively fetch referenced source maps with browser credentials
 ```
 
-#### 3. Attaching to an Existing Session
-Connects to an already running Chromium instance started with `--remote-debugging-port=9222`. This captures traffic within an ongoing user session without opening a new window:
+Remote source-map fetching is off by default because it makes an additional authenticated request and is therefore not passive. Inline source maps are captured without that flag.
+
+To record an existing authenticated browser session, launch that browser with remote debugging and attach:
+
 ```bash
 bun run src/cli.ts 'https://example.com' --cdp=http://127.0.0.1:9222 --interactive
 ```
 
-*Note: To make an external browser process attachable, launch it with remote debugging enabled:*
+To make an external browser process attachable, launch it with remote debugging enabled:
+
 ```bash
 # Example for macOS with Microsoft Edge:
 "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge" --remote-debugging-port=9222
 ```
 
----
+## Agent-facing output
 
-## Technical Details
-
-### Browser & Profile Resolution
-Executable locations and profile storage paths vary across systems. `cdp-sniper` implements deterministic path resolution:
-* **macOS**: Looks inside system `/Applications/` and user `~/Applications/` paths.
-* **Linux**: Checks standard directories like `/usr/bin/` and fallbacks to active path environment lookup.
-* **Windows**: References system registry-equivalent environment paths including `%PROGRAMFILES%`, `%PROGRAMFILES(X86)%`, and `%LOCALAPPDATA%`.
-
-### Target Auto-Attachment
-To ensure subframes and workers are captured, the engine executes:
-1. `Target.setDiscoverTargets` to track overall target lifecycle.
-2. `Target.setAutoAttach` with `flatten: true` to auto-establish CDP sessions on nested execution scopes.
-3. Enabling specific domains (`Runtime`, `Debugger`, `Network`, `Log`, `Performance`, `Security`, `Page`, `DOM`, `CSS`, `ServiceWorker`) on each new target session immediately upon creation.
-
-### Content-Addressable Storage (CAS)
-Response bodies and javascript scripts are stored under the hash of their content. If multiple requests retrieve the identical payload, it is stored exactly once, referencing the hash key. This preserves disk space and simplifies downstream static code analysis.
-
----
-
-## Development and Verification
-
-Run tests to verify command arguments and OS environment expansion:
-```bash
-bun test
+```text
+<capture>/
+├── agent/
+│   ├── README.md                 capture-specific workflow and limitations
+│   ├── index.json                schema-v2 overview and bounded root indexes
+│   ├── requests.jsonl            complete normalized request-hop inventory
+│   ├── scripts.jsonl             complete captured-script inventory
+│   └── leads/
+│       ├── endpoints.json        grouped and templated observed endpoints
+│       ├── dependencies.json     dependency leads from source-map evidence
+│       ├── source-routes.json    route/path strings with source provenance
+│       ├── code-signals.json     security-relevant code navigation leads
+│       └── trace-summary.json    bounded timing, user-timing, and long-task leads
+├── actions/
+│   ├── events.jsonl              redacted semantic user actions
+│   └── navigations.jsonl         navigation timeline
+├── network/
+│   ├── exchanges.jsonl           normalized immutable request-hop ledger
+│   ├── requests.jsonl            raw request events
+│   ├── responses.jsonl           raw response events
+│   ├── request-body-map.jsonl    request payload evidence
+│   ├── body-map.jsonl            response payload evidence and body state
+│   ├── bodies/                   content-addressed response bytes
+│   ├── request-bodies/           content-addressed request bytes
+│   ├── websockets.jsonl          socket handshakes and frames
+│   ├── event-source.jsonl        SSE messages
+│   └── failures.jsonl            failed loads
+├── sources/                      scripts, maps, styles, and metadata
+├── runtime/                      console and exception records
+├── targets/                      target/frame/worker graph
+├── events/                       raw per-session CDP journals
+├── page/                         lightweight metadata; heavy files only with --snapshots
+├── storage/                      cookies and scoped origin storage
+├── trace/                        raw Chrome trace and completion record
+├── warnings.jsonl                collection gaps and failed CDP operations
+└── manifest.json                 sizes and SHA-256 hashes
 ```
 
-Perform type checking using TypeScript compiler:
+Derived leads are intentionally conservative. A dependency name, route string, sink keyword, or bundle match is a place to investigate—not a vulnerability claim. Every lead retains a path and source position or other provenance where available.
+
+## Reproducibility and HTTP replay
+
+The action and navigation logs provide a semantic timeline that an agent can use to reproduce a flow in a browser. They are not rrweb-style DOM replay: values are redacted, timing is observational, and UI state can change.
+
+Each normalized HTTP exchange can be selected by immutable `hopId`. Replay is dry-run by default and prints only a sanitized plan:
+
 ```bash
-bun run typecheck
+npx cdp-scavenge replay <capture-directory> '<hop-id>'
 ```
+
+Actual execution is deliberately gated:
+
+```bash
+npx cdp-scavenge replay <capture-directory> '<hop-id>' \
+  --execute \
+  --allow-origin=https://example.com \
+  --acknowledge-side-effects
+```
+
+Captured credential headers remain excluded unless `--include-credentials` is also provided. Only `http:` and `https:` URLs are accepted, the exact origin must match, incomplete request bodies are rejected, and fetch-controlled headers are stripped.
+
+Replay sends a new HTTP request outside Chromium. It does not reproduce browser cookies unless explicitly included, service-worker behavior, same-site policy, TLS/browser fingerprinting, page state, timing, or redacted input. Authorization to analyze a capture is not authorization to replay it.
+
+## Honest comparison
+
+| Tool class | Better than cdp-scavenge at | cdp-scavenge is better at |
+|---|---|---|
+| mitmproxy / Burp / Charles | Wire-level interception, editing traffic, non-browser clients, proxy workflows | Browser initiators, scripts, frames/workers, action linkage, source maps, and agent-ready context without a proxy |
+| Playwright tracing | Deterministic automation integration, screenshots, DOM snapshots, test-step replay | Passive use of a real profile/session, raw CDP evidence, body-state honesty, source/dependency leads, and portable agent indexes |
+| Chrome DevTools Recorder | Exporting and replaying UI steps | Network/body evidence, bundles, target graphs, trace, storage, provenance, and security investigation context |
+| HAR | Portable HTTP exchange interchange | Redirect-hop identity, request/response body state, initiators, scripts, source maps, actions, raw events, and evidence linkage |
+| rrweb / session replay | Visual UI reconstruction | Lower-noise technical context, HTTP/source causality, privacy by default, and security-oriented evidence navigation |
+
+For its narrow target—turning one Chromium session into organized, provenance-linked context for an LLM agent—this project is designed to be stronger than those general tools. It is not yet justified to call it universally “the best”: it still needs broad real-browser soak testing, HAR import/export, and validation across large/streaming applications before making that claim credibly.
+
+## Capture reliability model
+
+The recorder enables Network before resuming auto-attached targets, requests durable CDP messages where supported, and arms `Network.streamResourceContent` at `responseReceived`. It writes buffered and subsequent `dataReceived` chunks directly to disk, then uses `Network.getResponseBody` only as fallback. Request POST data omitted from the event is recovered with `Network.getRequestPostData` when possible.
+
+This is substantially more reliable than waiting until the end and asking CDP for every body, but it is not packet capture. Chromium may still omit bytes, targets may terminate abruptly, unsupported CDP versions can reject methods, and activity before attachment is absent. Those cases are surfaced in body state and `warnings.jsonl` rather than hidden.
+
+## Development
+
+```bash
+bun run check
+bun run build
+npm pack --dry-run
+```
+
+These run the tests/typecheck, produce Node-compatible npm executables, and inspect the publish payload.

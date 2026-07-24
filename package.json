@@ -1,19 +1,32 @@
 {
   "name": "cdp-scavenge",
   "version": "0.1.0",
-  "description": "Raw Chrome DevTools Protocol forensic capture CLI",
+  "description": "Agent-oriented Chrome DevTools Protocol context recorder, evidence query, and safe HTTP replay CLI",
   "type": "module",
   "bin": {
-    "cdp-scavenge": "./src/cli.ts"
+    "cdp-scavenge": "./dist/cli.js",
+    "cdp-query": "./dist/query-cli.js",
+    "cdp-replay": "./dist/replay-cli.js",
+    "cdp-inspect": "./dist/inspect-cli.js"
+  },
+  "files": [
+    "dist",
+    ".agents/skills/analyzing-cdp-captures",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=20.0.0"
   },
   "scripts": {
+    "build": "bun run scripts/build.ts",
+    "prepack": "bun run build",
+    "test:package": "bun run scripts/test-package.ts",
     "test": "bun test",
     "typecheck": "tsc --noEmit",
-    "check": "bun test && tsc --noEmit"
+    "check": "bun test && tsc --noEmit && bun run test:package"
   },
   "dependencies": {
-    "chrome-remote-interface": "^0.33.3",
-    "zod": "^4.4.3"
+    "chrome-remote-interface": "^0.33.3"
   },
   "devDependencies": {
     "@types/bun": "latest",

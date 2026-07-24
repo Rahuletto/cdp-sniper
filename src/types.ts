@@ -9,6 +9,8 @@ export interface CliOptions {
   userDataDir?: string
   headless: boolean
   trace: boolean
+  snapshots: boolean
+  fetchSourceMaps: boolean
   launch: boolean
 }
 

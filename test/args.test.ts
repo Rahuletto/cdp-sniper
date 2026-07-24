@@ -22,4 +22,15 @@ describe('browser selection', () => {
     const options = parseArgs(['https://example.com', '--app-path=./chrome'])
     expect(options.app).toBeUndefined()
   })
+
+  test('keeps heavy snapshots and active source-map requests opt-in', () => {
+    expect(parseArgs(['https://example.com'])).toMatchObject({
+      snapshots: false,
+      fetchSourceMaps: false,
+    })
+    expect(parseArgs(['https://example.com', '--snapshots', '--fetch-source-maps'])).toMatchObject({
+      snapshots: true,
+      fetchSourceMaps: true,
+    })
+  })
 })

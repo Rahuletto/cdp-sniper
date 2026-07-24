@@ -29,6 +29,15 @@ export async function capturePageSnapshot(client: CdpClient, sessionId: string, 
   const commands = [
     ['page/accessibility.json', 'Accessibility.getFullAXTree', {}],
     ['page/layout.json', 'Page.getLayoutMetrics', {}],
+  ] as const
+  for (const [path, method, params] of commands) {
+    const value = await attempt(store, method, () => sendRaw(client, method, params, sessionId))
+    if (value) await store.writeJson(path, value)
+  }
+}
+
+export async function capturePageMetadata(client: CdpClient, sessionId: string, store: ArtifactStore): Promise<void> {
+  const commands = [
     ['page/navigation-history.json', 'Page.getNavigationHistory', {}],
     ['page/frame-tree.json', 'Page.getFrameTree', {}],
     ['page/resource-tree.json', 'Page.getResourceTree', {}],
@@ -41,18 +50,22 @@ export async function capturePageSnapshot(client: CdpClient, sessionId: string, 
 }
 
 export async function captureStorage(client: CdpClient, sessionId: string, store: ArtifactStore): Promise<void> {
-  const cookies = await attempt(store, 'Storage.getCookies', () => sendRaw(client, 'Storage.getCookies'))
-  if (cookies) await store.writeJson('storage/cookies.json', cookies)
   const expression = `(async () => {
     const copy = s => Object.fromEntries(Array.from({length:s.length},(_,i)=>[s.key(i),s.getItem(s.key(i))]));
     const cacheDump = {};
     if (globalThis.caches) for (const name of await caches.keys()) {
-      const cache = await caches.open(name); cacheDump[name] = await Promise.all((await cache.keys()).map(async r => ({request:{url:r.url,method:r.method,headers:Object.fromEntries(r.headers)},response:await cache.match(r).then(async x=>x?({status:x.status,headers:Object.fromEntries(x.headers),bodyBase64:btoa(String.fromCharCode(...new Uint8Array(await x.arrayBuffer())))}):null)})));
+      const cache = await caches.open(name); cacheDump[name] = await Promise.all((await cache.keys()).map(async r => ({request:{url:r.url,method:r.method,headers:Object.fromEntries(r.headers)},response:await cache.match(r).then(x=>x?({status:x.status,statusText:x.statusText,headers:Object.fromEntries(x.headers)}):null)})));
     }
     return {url:location.href,origin:location.origin,localStorage:copy(localStorage),sessionStorage:copy(sessionStorage),caches:cacheDump,indexedDBDatabases:indexedDB.databases?await indexedDB.databases():[]};
   })()`
   const result = await attempt(store, 'Runtime.evaluate.storage', () => sendRaw<any>(client, 'Runtime.evaluate', {
     expression, awaitPromise: true, returnByValue: true,
   }, sessionId))
-  if (result?.result?.value) await store.writeJson('storage/origin.json', result.result.value)
+  if (result?.result?.value) {
+    await store.writeJson('storage/origin.json', result.result.value)
+    const cookies = await attempt(store, 'Network.getCookies', () => sendRaw(client, 'Network.getCookies', {
+      urls: [String(result.result.value.url)],
+    }, sessionId))
+    if (cookies) await store.writeJson('storage/cookies.json', cookies)
+  }
 }

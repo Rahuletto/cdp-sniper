@@ -16,6 +16,8 @@ Options:
   --user-data-dir=<path>    Persistent Chromium profile directory
   --headless                Launch headless
   --no-trace                Disable Chrome tracing
+  --snapshots               Capture heavy DOM, MHTML, screenshot, AX and layout artifacts
+  --fetch-source-maps       Actively download referenced source maps with browser credentials
   -h, --help                Show help
 `
 
@@ -26,7 +28,7 @@ export class HelpRequested extends Error {
 }
 
 const valueFlags = new Set(['app', 'app-path', 'cdp', 'out', 'duration', 'user-data-dir'])
-const booleanFlags = new Set(['interactive', 'headless', 'no-trace', 'launch'])
+const booleanFlags = new Set(['interactive', 'headless', 'no-trace', 'snapshots', 'fetch-source-maps', 'launch'])
 
 export function helpText(): string {
   return HELP
@@ -92,6 +94,8 @@ export function parseArgs(argv: string[]): CliOptions {
       : {}),
     headless: flags.has('headless'),
     trace: !flags.has('no-trace'),
+    snapshots: flags.has('snapshots'),
+    fetchSourceMaps: flags.has('fetch-source-maps'),
     launch: flags.has('launch'),
   }
 }
