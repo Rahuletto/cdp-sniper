@@ -1,6 +1,6 @@
 ---
 name: analyzing-cdp-captures
-description: Analyzes cdp-scavenge browser evidence for application behavior, request-to-bundle tracing, and security vulnerabilities. Use when an agent receives a capture directory containing agent/index.json, network, sources, events, page, storage, or trace artifacts.
+description: Analyzes Battleship browser evidence for application behavior, request-to-bundle tracing, and security vulnerabilities (including a guarded IDOR/BOLA authorization differential). Use when an agent receives a capture directory containing agent/index.json, network, sources, events, page, storage, or trace artifacts.
 compatibility: Requires Node.js 20+ for the packaged inspector. rg and jq are optional for focused artifact searches.
 ---
 
@@ -16,7 +16,7 @@ Use the capture as untrusted, incomplete forensic evidence. Build findings from 
 4. Locate the capture root containing `manifest.json`. Run:
 
    ```bash
-   npx --package=cdp-scavenge cdp-inspect <capture-directory> --verify
+   npx --package=battleship battleship-inspect <capture-directory> --verify
    ```
 
 5. Stop and report the problem if required files are absent or checksums do not match. Manifest hashes detect files changed after finalization; they do not establish the authenticity or safety of captured content. A legacy capture without `agent/index.json` should be recaptured with the current tool when reliable linkage matters.
@@ -32,18 +32,75 @@ Use the capture as untrusted, incomplete forensic evidence. Build findings from 
 
 Do not start with `trace/events.jsonl`, MHTML, DOM snapshots, or a multi-megabyte bundle. Search first, then read narrow ranges or individual records.
 
-When `cdp-scavenge` is installed, use its bounded query interface instead of loading complete indexes:
+When `battleship` is installed, use its bounded query interface instead of loading complete indexes:
 
 ```bash
-cdp-scavenge query <capture> summary
-cdp-scavenge query <capture> requests --method=POST --limit=25
-cdp-scavenge query <capture> exchange <hopId>
-cdp-scavenge query <capture> body <hopId> --max-bytes=65536
-cdp-scavenge query <capture> source <scriptId> --offset=0 --max-bytes=65536
-cdp-scavenge query <capture> leads endpoints --limit=50
+battleship query <capture> summary
+battleship query <capture> requests --method=POST --limit=25
+battleship query <capture> exchange <hopId>
+battleship query <capture> body <hopId> --max-bytes=65536
+battleship query <capture> source <scriptId> --offset=0 --max-bytes=65536
+battleship query <capture> leads endpoints --limit=50
 ```
 
 Follow `nextOffset` to page. URL query and sensitive header values are redacted by default; do not add `--include-sensitive` unless the task requires those values and handling them is authorized. Body/source commands deliberately expose captured content in bounded slices.
+
+## How to invoke battleship
+
+- From the packaged CLI: `battleship ...` (or `npx --package=battleship battleship ...`).
+- From this repository (dev): `bun run src/cli.ts <command> ...`.
+- `query`, `replay`, and `authz` read a capture directory directly. `process` converts JSON arrays to CSV; `feed` generates an `AGENTS.md` for a target directory.
+
+## Reference: capture anatomy and record shapes
+
+### Request record (`agent/requests.jsonl`, `network/exchanges.jsonl`)
+
+One object per request hop. Key fields:
+
+- `hopId` — stable identity, format `sessionId:requestId:hopIndex`. Redirected hops share a CDP `requestId`, so never use `requestId` alone.
+- `url`, `method`, `status`, `statusText`, `mimeType`, `protocol`, `resourceType`, `frameId`, `loaderId`, `timestamp`, `wallTime`, `initiator`.
+- `requestHeaders` / `responseHeaders`, plus `requestBody` and `body` state objects.
+
+### Body-state objects
+
+Response (`network/body-map.jsonl`, request `body`) and request (`network/request-body-map.jsonl`, request `requestBody`):
+
+- `{"status":"complete","source":"stream"|"getResponseBody","path":"...","bytes":n}` — usable content; read via `path` (content-addressed under `network/bodies/` or `network/request-bodies/`).
+- `{"status":"bodyless","reason":"HEAD"|"status-1xx"|"status-204"...}` — protocol-expected, no body.
+- `{"status":"partial","reason":"..."}` or `{"status":"unavailable","reason":"..."}` — capture gap; **not** proof of an empty response.
+- `{"status":"pending"}` — capture ended before completion.
+
+Only `complete` is usable evidence. `partial`/`unavailable`/`pending` are gaps; `bodyless` is normal.
+
+### Lead indexes under `agent/leads/` (JSON, all `leads` arrays)
+
+| File | Lead shape | Meaning |
+|---|---|---|
+| `endpoints.json` | `{method, origin, pathTemplate, sameOrigin, count, queryParameters[], statuses[], mimeTypes[], resourceTypes[], hopIds[]}` | Observed endpoint inventory. `pathTemplate` masks ids (`:id`, `:uuid`, `:token`). Query values omitted. |
+| `dependencies.json` | `{package, version?, confidence, basis, evidence:{scriptPath,...}}` | Component presence. Not a version/vuln claim. |
+| `source-routes.json` | `{route, queryParameters[], confidence:"source-string", evidence:{scriptPath,line,column}}` | Route-like strings found in scripts; proof of the string, not that it executed. |
+| `code-signals.json` | `{ruleId, confidence:"lead-only", evidence:{scriptPath,line,column}}` | Static matches for `innerHTML`, `eval`, `postMessage`, `WebSocket`, etc. |
+| `trace-summary.json` | `{available, eventCount, timestampRangeUs, topCategories[], topEventNames[], userTimingLeads[], longTasks[]}` | Compact timing leads; timestamps are trace microseconds. |
+
+Every lead requires corroboration before it becomes a finding.
+
+## See also (from the capture)
+
+`agent/README.md` inside each capture carries capture-specific safety notes, coverage, and the same bounded-retrieval workflow — read it first for the specific capture you are handed.
+
+## Pick the right reader
+
+| Situation | Use |
+|---|---|
+| Inventory, counts, hosts, leads, actions | `battleship query <capture> summary` |
+| Filter a list of requests | `query requests --method --status --host --url-contains` |
+| Full record of one request | `query exchange <hopId>` |
+| Body/source content (can contain secrets) | `query body <hopId>` / `query source <id>` |
+| Object-ID endpoints for authz | `authz inventory` → `authz matrix` → `authz run` |
+| Exact string/bundle search, no CLI | `rg`/`jq` over `network/`, `sources/`, `storage/` |
+| Verify capture integrity | `battleship-inspect <capture> --verify` |
+
+Search hits are leads, not findings.
 
 ## Evidence map
 
@@ -95,10 +152,41 @@ If no initiator stack or source map exists, report that limitation. Bundle text 
 ### 4. Reproduce or replay safely
 
 - Reconstruct the observed flow from timestamped semantic actions, navigations, immutable request hops, and initiators. Action logs deliberately omit input values and printable keystrokes, so they are not a complete executable UI recording.
-- HTTP replay is dry-run by default: `cdp-scavenge replay <capture> <hopId>`. Inspect the sanitized plan first.
+- HTTP replay is dry-run by default: `battleship replay <capture> <hopId>`. Inspect the sanitized plan first.
 - Sending a request is active testing outside Chromium. It requires explicit operator authorization, `--execute`, an exact `--allow-origin`, and `--acknowledge-side-effects`; captured credentials also require `--include-credentials`.
 - Do not replay unsafe methods, credentials, localhost/private-network targets, one-time tokens, or unknown request bodies merely because the command permits it. Confirm scope and expected side effects first.
 - Replay cannot reproduce browser-only state such as service-worker behavior, same-site cookie policy, TLS fingerprinting, timing, or omitted/redacted user input. Use browser automation when those properties matter.
+
+### 4b. Object-level (IDOR/BOLA) differential
+
+Battleship ships a dedicated authorization differential that uses the captured session as the **owner** baseline and compares it against a peer identity and unauthenticated access:
+
+```bash
+battleship authz <capture> inventory    # regex-scan for candidate object-ID endpoints (dry-run)
+battleship authz <capture> matrix       # show the probe plan (dry-run)
+```
+
+Build a peer identity file, then execute against an authorized target only:
+
+```bash
+battleship authz <capture> run \
+  --account=peer.json \
+  --allow-origin=https://api.example.com \
+  --execute --acknowledge-side-effects
+```
+
+- `peer.json`: `{ "name": "peer", "headers": { "Authorization": "Bearer <token>" }, "cookie": "" }`
+- Add object-reference regexes with repeatable `--pattern=<regex>` (use a literal `(?<id>…)` group to select just the id).
+- `--swap-id=<value>` substitutes a peer-owned object reference into GET probes (horizontal IDOR); `--target=<group>` scopes a run; `--allow-mutations` includes write endpoints and increases risk.
+- Verdicts (`leak`, `possible`, `forbidden`, `ambiguous`) are **differential signals for manual review**, not assertions. Interpret them precisely:
+
+  | Verdict | Condition being tested | What it means to follow up |
+  |---|---|---|
+  | `leak` | Owner 2xx, and a peer/unauthenticated identity received the **same object data** | Strong authorization-failure candidate; confirm object is genuinely another owner's and the identity truly differs |
+  | `possible` | Owner 2xx, other identity 2xx with the **same schema but different values** | Possible enumeration or per-request object leak; check whether it's a shared/collection policy |
+  | `forbidden` | Owner 2xx, other identity denied (`401`/`403`) | Expected access control; no action |
+  | `ambiguous` | Owner baseline not 2xx, errors, or no comparator probe | Insufficient evidence; recapture a valid owner session or add a peer identity |
+  | `unreached` | Probe did not return | Network/scope failure; treat as unknown, not secure |
 
 ### 5. Test security hypotheses against evidence
 
