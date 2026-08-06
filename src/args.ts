@@ -1,7 +1,7 @@
 import { resolve } from 'node:path'
 import type { CliOptions } from './types'
 
-const HELP = `Usage: cdp-scavenge <url> [options]
+const HELP = `Usage: battleship <url> [options]
 
 Raw CDP capture for Chromium-family browsers.
 

@@ -2,7 +2,7 @@ import { actions, body, captureSummary, exchange, leads, requests, scripts, sour
 
 const HELP = `Usage: cdp-query <capture-directory> <command> [arguments] [options]
 
-Read bounded slices from a cdp-scavenge capture. Output is JSON.
+Read bounded slices from a Battleship capture. Output is JSON.
 
 Commands:
   summary
