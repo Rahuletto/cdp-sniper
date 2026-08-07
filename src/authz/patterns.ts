@@ -67,6 +67,8 @@ export const IDENTIFIER_PATTERNS: IdentifierPattern[] = [
     label: 'opaque slug id',
     match: (value: string) => {
       if (!/^[A-Za-z0-9][A-Za-z0-9_-]{7,}$/.test(value)) return []
+      if (/^\d{4}[-/]\d{1,2}[-/]\d{1,2}/.test(value)) return []
+      if (/^\d{1,2}[-:]\d{2}([-:]\d{2})?/.test(value)) return []
       // Slugs encode ownership often enough to triage but never assert meaning.
       return [value]
     },

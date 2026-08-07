@@ -7,6 +7,7 @@ const HELP = `Usage: ccdp-authz <capture-directory> <command> [options]
 Object-level (IDOR/BOLA) authorization differential for a Battleship capture.
 The captured session is treated as the owner baseline. Dry-run is the default;
 execution is an active, outside-browser authorization check and is heavily guarded.
+One representative hop per endpoint group is probed; duplicate hops are consolidated.
 
 Commands:
   inventory      Regex-scan the capture for candidate object-ID endpoints (read-only, dry-run)
@@ -17,7 +18,8 @@ Options:
   --hop=<hopId>              Restrict inventory/matrix to a single captured request
   --allow-mutations          Include PUT/POST/PATCH/DELETE endpoints in probes
   --account=<file>           JSON file with a peer (second) account: { "name": "", "headers": {}, "cookie": "" }
-  --swap-id=<value>          Peer-supplied object reference to swap into GET probes (horizontal IDOR check)
+  --swap-id=<value>          Peer-supplied object reference to swap into GET URLs and JSON request
+                             bodies of mutations (horizontal IDOR/BOLA). Skipped if no reference is found.
   --target=<group>           Restrict run to a specific endpoint group (repeatable)
   --pattern=<regex>          Extra object-reference regex (repeatable). Use (?<id>...) to select just the id.
   --execute                  Send requests for the authorization differential

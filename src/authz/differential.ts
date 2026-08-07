@@ -80,6 +80,13 @@ export interface ProbeDecision {
   unauthenticated?: ParsedSample | undefined
 }const SUCCESS = new Set([200, 201, 202, 204, 206])
 const UNAUTHORIZED = new Set([401, 403])
+const GENERIC_ENVELOPE = new Set(['message', 'status', 'success', 'ok', 'error', 'code', 'detail', 'msg', 'reason'])
+
+/** Bodies whose only fields are generic success/error envelope keys cannot establish an object leak. */
+function isGenericEnvelope(keys: string[]): boolean {
+  if (keys.length === 0 || keys.length > 2) return false
+  return keys.every((key) => GENERIC_ENVELOPE.has(key.toLowerCase()))
+}
 
 export function classifyProbe(samples: { owner?: EndpointSample; peer?: EndpointSample; unauthenticated?: EndpointSample }): ProbeDecision {
   const rationale: string[] = []
@@ -110,6 +117,10 @@ export function classifyProbe(samples: { owner?: EndpointSample; peer?: Endpoint
 
   if (other.json && owner.json) {
     if (other.dataHash === owner.dataHash && !other.empty) {
+      if (isGenericEnvelope(owner.keys) || isGenericEnvelope(other.keys)) {
+        rationale.push('identical generic envelope returned to a different identity (no distinct object data observed)')
+        return { verdict: 'possible', rationale, owner, peer, unauthenticated: unauth }
+      }
       rationale.push(`identical ${other.keys.length}-key object surfaced under a different identity`)
       return { verdict: 'leak', rationale, owner, peer, unauthenticated: unauth }
     }

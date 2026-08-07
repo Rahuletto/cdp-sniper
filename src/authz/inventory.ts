@@ -15,6 +15,13 @@ const STATIC_ASSET = /\.(css|js|mjs|png|jpe?g|gif|svg|webp|ico|woff2?|ttf|eot|mp
 const STATIC_TYPES = new Set(['Script', 'Stylesheet', 'Font', 'Image', 'Media', 'Manifest', 'Other'])
 const RESOURCE_PATH_HINT = /(^|\/)(users?|accounts?|orders?|invoices?|documents?|reports?|projects?|members?|teams?|posts?|messages?|files?|items?|customers?|clients?|products?|transactions?|payments?|profiles?|assets?|queues?|roles?|permissions?)($|\/)/i
 
+/** Query parameters that carry pagination, offsets, or scoping rather than an object reference. */
+const NON_OBJECT_QUERY = new Set([
+  'limit', 'offset', 'page', 'size', 'cursor', 'skip', 'take', 'count', 'max', 'per_page', 'per-page',
+  'page_size', 'page-size', 'days', 'start', 'end', 'from', 'to', 'since', 'until', 'before', 'after',
+  'index', 'version', 'revision', 'timestamp', 'expires', 'ttl', 'depth', 'level', 'q', 'query',
+])
+
 export interface InventoryExchange {
   hopId: string
   method: string
@@ -94,6 +101,7 @@ export function analyzeUrl(urlString: string, patterns: IdentifierPattern[] = ID
   })
   for (const [key, value] of url.searchParams) {
     if (isSecurityParameter(key)) continue
+    if (NON_OBJECT_QUERY.has(key.toLowerCase()) && !isOwnerParameter(key)) continue
     identifiers.push(...parseIdentifiers(value, 'query', key, patterns))
     // A security-parameter value can still be an object reference in its own right.
     identifiers.push(...parseIdentifiers(value, 'query', undefined, patterns))
